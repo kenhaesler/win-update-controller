@@ -68,8 +68,14 @@ public static class Protocol
         return $"0x{ex.HResult:X8}";
     }
     public static string[] SupportUrls(IEnumerable<string> kbIds, IEnumerable<string> windowsUrls) => 
-        kbIds.Where(x => x.Length > 0 && x.All(char.IsAsciiDigit)).Select(x => "https://support.microsoft.com/help/" + x).Concat(windowsUrls).Distinct().ToArray();
-    // WUA dates are UTC but arrive through COM without a kind.
+        kbIds.Where(x => x.Length > 0 && x.All(char.IsAsciiDigit)).Select(x => "https://support.microsoft.com/help/" + x).Concat(windowsUrls.Select(SecureMicrosoftUrl)).Distinct().ToArray();
+    // Windows still lists http:// addresses for Microsoft pages, which are all served over HTTPS.
+    static string SecureMicrosoftUrl(string url) =>
+        Uri.TryCreate(url, UriKind.Absolute, out var parsed) && parsed.Scheme == "http" && parsed.IsDefaultPort &&
+        ReleaseNotes.Allowed(new UriBuilder(parsed) { Scheme = "https", Port = -1 }.Uri) ? "https" + url[url.IndexOf(':')..] : url;
+    // Package dates are calendar days at midnight. Without a zone, every time zone shows the same day.
+    public static string CalendarDate(DateTime value) => DateTime.SpecifyKind(value, DateTimeKind.Unspecified).ToString("O");
+    // WUA history times are UTC but arrive through COM without a kind.
     public static string Utc(DateTime value) => DateTime.SpecifyKind(value, DateTimeKind.Utc).ToString("O");
     public static string Outcome(int code) => code switch { 2 => "Succeeded", 3 => "Succeeded with errors", 4 => "Failed", 5 => "Aborted", _ => "Unknown" };
     // An explicit allowlist avoids localized title matching and broad security classifications.

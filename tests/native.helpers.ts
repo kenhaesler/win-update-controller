@@ -5,11 +5,12 @@ import { demoScan, demoStatus } from "../src/demo";
 export async function mockNative(page: Page, { replies = {}, cached = demoScan as unknown }: { replies?: Record<string, unknown>; cached?: unknown } = {}) {
   await page.addInitScript(({ replies, cached }) => {
     const state = window as any;
-    state.isTauri = true; state.calls = []; state.replies = replies; state.held = [];
+    state.isTauri = true; state.calls = []; state.replies = replies; state.held = []; state.appWindow = { is_visible: true, is_minimized: false };
     state.release = () => state.held.splice(0).forEach((resume: () => void) => resume());
     state.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener: () => {} };
     if (cached && !localStorage.getItem("update-controller.scan.v1")) localStorage.setItem("update-controller.scan.v1", JSON.stringify(cached));
-    state.__TAURI_INTERNALS__ = { transformCallback: () => 1, unregisterCallback: () => {}, invoke: async (cmd: string, args: any) => {
+    state.__TAURI_INTERNALS__ = { metadata: { currentWindow: { label: "main" }, currentWebview: { windowLabel: "main", label: "main" } }, transformCallback: () => 1, unregisterCallback: () => {}, invoke: async (cmd: string, args: any) => {
+      if (cmd.startsWith("plugin:window|is_")) return state.appWindow[cmd.slice("plugin:window|".length)];
       if (cmd !== "windows_request") return 1;
       const { command, url } = args.request; state.calls.push(command);
       let reply = state.replies[url ? `${command} ${url}` : command];

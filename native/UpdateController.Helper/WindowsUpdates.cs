@@ -51,7 +51,7 @@ public static class WindowsUpdates
         }
         int reboot = (int)update.InstallationBehavior.RebootBehavior;
         return new Package((string)update.Identity.UpdateID, (int)update.Identity.RevisionNumber, (string)update.Title, (string)update.Description,
-            category, kb.ToArray(), Protocol.SupportUrls(kb, urls), Protocol.Utc((DateTime)update.LastDeploymentChangeTime),
+            category, kb.ToArray(), Protocol.SupportUrls(kb, urls), Protocol.CalendarDate((DateTime)update.LastDeploymentChangeTime),
             Convert.ToDecimal((object)update.MaxDownloadSize), (bool)update.IsDownloaded, reboot switch { 0 => "Not expected", 1 => "Required", _ => "May be required" },
             (int)update.InstallationBehavior.Impact == 2, (bool)update.EulaAccepted, bundles.ToArray(), (bool)update.IsHidden, DefenderEligible(update), ReadDriver(update), IsExcluded(update));
     }

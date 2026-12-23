@@ -31,6 +31,7 @@ import {
   policyLabel,
   preview,
   selectedAction,
+  windowHidden,
   openControllerRelease,
 } from "./api";
 import { version as appVersion } from "../package.json";
@@ -126,6 +127,8 @@ export default function App() {
   const [tab, setTab] = useState<Tab>("Updates");
   const [status, setStatus] = useState<SystemStatus | null>(null);
   const previousStatus = useRef<SystemStatus | null>(null);
+  const statusFailing = useRef(false);
+  useEffect(() => { if (status) statusFailing.current = false; }, [status]);
   const policyMutation = useRef(false);
   const [policyAlerts, setPolicyAlerts] = useState(loadPolicyAlerts);
   const policyAlertsRef = useRef(policyAlerts);
@@ -314,7 +317,6 @@ export default function App() {
   }
   useEffect(() => {
     let alive = true;
-    let failing = false;
     let lastRead = 0;
     const read = () => {
       lastRead = Date.now();
@@ -322,7 +324,6 @@ export default function App() {
         .status()
         .then((s) => {
           if (alive) {
-            failing = false;
             const message = previousStatus.current && !policyMutation.current ? policyChange(previousStatus.current, s) : null;
             previousStatus.current = s;
             setStatus(s);
@@ -338,24 +339,27 @@ export default function App() {
           if (alive) {
             setStatus(null);
             // Report a run of failures once, so a dismissed error does not return every minute.
-            if (!failing) setError(String(e));
-            failing = true;
+            if (!statusFailing.current) setError(String(e));
+            statusFailing.current = true;
           }
         });
     };
     void read();
     // Each check starts a helper process. Slow down while nobody can see the window.
-    const timer = setInterval(() => {
-      if (!document.hidden || Date.now() - lastRead >= 295_000) void read();
+    const timer = setInterval(async () => {
+      if (Date.now() - lastRead < 295_000 && await windowHidden()) return;
+      if (alive) void read();
     }, 60_000);
     const shown = () => {
       if (!document.hidden && Date.now() - lastRead >= 60_000) void read();
     };
     document.addEventListener("visibilitychange", shown);
+    window.addEventListener("focus", shown);
     return () => {
       alive = false;
       clearInterval(timer);
       document.removeEventListener("visibilitychange", shown);
+      window.removeEventListener("focus", shown);
     };
   }, []);
   useEffect(() => {

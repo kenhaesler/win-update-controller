@@ -66,8 +66,8 @@ public static class ReleaseNotes
             {
                 var text = Clean(node.TextContent);
                 var recognised = Regex.IsMatch(text, @"^(Highlights|Improvements|Known issues|Summary|What's new|Fixes)", RegexOptions.IgnoreCase);
-                // Other h3 headings below a recognised h2 are part of that section.
-                if (!recognised && node.LocalName == "h3" && heading != null && level == "h2") { if (text.Length > 0) Add(text); continue; }
+                // Below "Known issues" every h3 names an issue; below other recognised h2 headings, only unrecognised ones stay.
+                if ((!recognised || heading?.StartsWith("Known issues", StringComparison.OrdinalIgnoreCase) == true) && node.LocalName == "h3" && heading != null && level == "h2") { if (text.Length > 0) Add(text); continue; }
                 Flush();
                 heading = recognised ? text : null; level = node.LocalName;
             }

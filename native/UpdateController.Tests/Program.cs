@@ -61,8 +61,10 @@ Assert(Protocol.RequiresElevation("discardPolicyBackup") && Protocol.RequiresEle
 var cancelled = new System.ComponentModel.Win32Exception(1223);
 Assert(Protocol.ErrorCode(cancelled) == "0x800704C7" && Protocol.ErrorCode(new Exception("outer", new Exception("middle", cancelled))) == "0x800704C7", "Cancelled UAC prompt has a language-independent code");
 Assert(Protocol.ErrorCode(new System.ComponentModel.Win32Exception(5)) == "0x80004005" && Protocol.ErrorCode(new IOException("x")) == "0x80131620", "Other errors keep their HResult");
-Assert(Protocol.SupportUrls(["890830", "bad", ""], ["http://support.microsoft.com", "https://support.microsoft.com/help/890830", "http://support.microsoft.com"]).SequenceEqual(["https://support.microsoft.com/help/890830", "http://support.microsoft.com"]), "KB page comes first, then distinct Windows links");
+Assert(Protocol.SupportUrls(["890830", "bad", ""], ["http://support.microsoft.com", "https://support.microsoft.com/help/890830", "http://support.microsoft.com"]).SequenceEqual(["https://support.microsoft.com/help/890830", "https://support.microsoft.com"]), "KB page comes first, then distinct Windows links");
 Assert(Protocol.SupportUrls([], ["http://example.test"]).SequenceEqual(["http://example.test"]), "Packages without a KB keep Windows links");
+Assert(Protocol.SupportUrls([], ["http://support.microsoft.com/select/?target=hub", "http://microsoft.com.evil.test/", "http://user@microsoft.com/", "http://support.microsoft.com:8080/", "not a url"]).SequenceEqual(["https://support.microsoft.com/select/?target=hub", "http://microsoft.com.evil.test/", "http://user@microsoft.com/", "http://support.microsoft.com:8080/", "not a url"]), "Only official Microsoft links are upgraded to HTTPS");
+Assert(Protocol.CalendarDate(new DateTime(2026, 12, 8)) == "2026-12-08T00:00:00.0000000", "Package dates carry no zone, so no time zone shifts the day");
 Assert(Protocol.Utc(new DateTime(2026, 12, 23, 0, 30, 0)) == "2026-12-23T00:30:00.0000000Z", "Windows Update dates are already UTC");
 Assert(!Protocol.CanRestore(snap with { State = "restored" }, 1), "Old backup must not overwrite later policies");
 var package = new Package(identity.Id, 1, "Package", "Description", "Security", [], [], "2026-01-01", 12, false, "Required", false, false, []);
@@ -143,6 +145,8 @@ Assert(!ReleaseNotes.Allowed(new Uri("https://microsoft.com.evil.test")) && !Rel
 Notes Parsed(string body) => ReleaseNotes.Parse("<h1>KB1234 update</h1>" + body, "https://support.microsoft.com/help/1234", ["1234"]);
 var nested = Parsed("<h2>Known issues</h2><h3>BitLocker</h3><p>Recovery key may be required.</p><h3>Printing</h3><p>Some printers may stop working.</p><h2>How to install</h2><h3>Steps</h3><p>Not a change at all.</p>");
 Assert(nested.Sections.Length == 1 && nested.Sections[0].Text == "BitLocker\n\nRecovery key may be required.\n\nPrinting\n\nSome printers may stop working.", "Nested headings keep their content in the recognised section");
+var named = Parsed("<h2>Known issues</h2><h3>Summary</h3><p>Overview of open issues.</p><h3>Printing</h3><p>Some printers may stop working.</p>");
+Assert(named.Sections.Length == 1 && named.Sections[0].Heading == "Known issues" && named.Sections[0].Text.Contains("Overview of open") && named.Sections[0].Text.Contains("Some printers"), "Known issues keeps every h3 below it, whatever its name");
 var repeated = Parsed("<h2>Known issues</h2><h3>Status</h3><p>First issue is open.</p><h3>Status</h3><p>Second issue is open.</p><p>Second issue is open.</p>");
 Assert(repeated.Sections.FirstOrDefault()?.Text == "Status\n\nFirst issue is open.\n\nStatus\n\nSecond issue is open.", "Repeated subheadings are kept while duplicate paragraphs are not");
 var siblings = Parsed("<h2>Summary</h2><p>General summary text.</p><h3>Known issues</h3><p>A driver may fail.</p><h3>Prerequisites</h3><p>Not a change at all.</p>");

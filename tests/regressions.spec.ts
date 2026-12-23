@@ -82,6 +82,39 @@ test("a scan started by a driver exclusion is not labelled as cached", async ({ 
   await expect(page.getByText(/Cached results/)).toHaveCount(0);
 });
 
+test("a scan started from unresolved packages is not labelled as cached", async ({ page }) => {
+  const operation = { ...installed, state: "uncertain", results: [{ ...installed.results[0], result: "Pending" }] };
+  await mockNative(page, { cached: downloaded, replies: { history: { entries: [], lastOperation: null, operations: [operation] }, scan: { ...downloaded, checkedAt: new Date().toISOString() } } });
+  await page.goto("/");
+  await expect(page.getByText(/Cached results/)).toBeVisible();
+  await page.getByRole("button", { name: "History", exact: true }).click();
+  await page.getByRole("button", { name: "Check unresolved packages", exact: true }).click();
+  await expect(page.getByText(/Last checked/)).toBeVisible();
+  await expect(page.getByText(/Cached results/)).toHaveCount(0);
+});
+
+test("a status failure after a successful manual refresh is reported again", async ({ page }) => {
+  await page.clock.install();
+  await mockNative(page, { replies: { status: { fail: "Status unavailable" } } });
+  await page.goto("/");
+  await setReply(page, "status", demoStatus);
+  await page.getByRole("button", { name: "Refresh control status", exact: true }).click();
+  await expect(page.getByText("Manual mode configured", { exact: true }).first()).toBeVisible();
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  await setReply(page, "status", { fail: "Status unavailable" });
+  await page.clock.fastForward(60_001);
+  await expect(page.getByRole("alert")).toBeVisible();
+});
+
+test.describe("west of UTC", () => {
+  test.use({ timezoneId: "America/New_York" });
+  test("package dates keep their calendar day", async ({ page }) => {
+    await mockNative(page, { cached: { ...demoScan, updates: [{ ...security, date: "2026-12-08T00:00:00.0000000" }] } });
+    await page.goto("/");
+    await expect(page.locator(".detail-meta")).toContainText(/\b8\b/);
+  });
+});
+
 test("a dismissed status failure stays dismissed until status recovers", async ({ page }) => {
   await page.clock.install();
   await mockNative(page, { replies: { status: { fail: "Status unavailable" } } });
@@ -107,8 +140,8 @@ test("status checks slow down while the window is hidden and resume when shown",
   const reads = await statusReads(page);
   const extra = async () => await statusReads(page) - reads;
   const setHidden = (hidden: boolean) => page.evaluate(hidden => {
-    Object.defineProperty(document, "hidden", { configurable: true, get: () => hidden });
-    document.dispatchEvent(new Event("visibilitychange"));
+    (window as any).appWindow.is_visible = !hidden;
+    if (!hidden) window.dispatchEvent(new Event("focus"));
   }, hidden);
   await setHidden(true);
   await page.clock.runFor(4 * 60_000);
