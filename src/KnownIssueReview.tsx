@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { dateLabel, officialLink, openOfficial, preview } from "./api";
 import { fetchNotes, readNotes, releaseHealthUrl } from "./notes";
+import { daysAgo } from "./updateList";
 import type { UpdatePackage } from "./types";
 export default function KnownIssueReview({ updates, version }: { updates: UpdatePackage[]; version?: string }) {
   const [error, setError] = useState<string | null>(null);
@@ -30,10 +31,11 @@ function PackageIssues({ update }: { update: UpdatePackage }) {
   }
   return <div className="package-issues">
     <strong>{update.title}</strong>
-    {notes && <p className="muted">Cached source checked {dateLabel(notes.retrievedAt)} · {days} days ago</p>}
+    {notes && <p className="muted">Cached source checked {dateLabel(notes.retrievedAt)} · {daysAgo(days)}</p>}
     {days >= 7 && <p className="inline-warning">These notes are at least a week old. Refresh them or check Microsoft before deciding.</p>}
     {issues.length ? issues.map((s, i) => <details key={i} open><summary>{s.heading}</summary><p>{s.text}</p></details>) :
       <p className="muted">{notes?.unavailableReason ?? (notes ? "No known-issue section was found. Compatibility remains unknown." : "Known issues have not been checked for this package.")}</p>}
+    {notes?.truncated && <p className="inline-warning">These notes were shortened. Open the source at Microsoft for the full text.</p>}
     {!preview && update.supportUrls.some(officialLink) && <button className="text-link" disabled={busy} onClick={() => void load()}>
       {busy ? "Reading package issues…" : notes ? "Refresh package issues" : "Load package issues"}
     </button>}

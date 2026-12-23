@@ -1,4 +1,5 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import type {
   ScanResult,
   SystemStatus,
@@ -7,6 +8,7 @@ import type {
   UpdateReview,
   Operation,
   DriverRule,
+  PolicyAction,
 } from "./types";
 import { demoScan, demoStatus, demoHistory } from "./demo";
 import { version } from "../package.json";
@@ -133,10 +135,11 @@ export const api = {
   },
   history: async (): Promise<HistoryResult> =>
     preview ? structuredClone(sampleHistory) : request({ command: "history" }),
-  policy: async (enable: boolean): Promise<SystemStatus> => {
+  policy: async (change: PolicyAction): Promise<SystemStatus> => {
     if (!preview)
-      return request({ command: enable ? "enableManual" : "restorePolicy" });
+      return request({ command: { enable: "enableManual", restore: "restorePolicy", discard: "discardPolicyBackup" }[change] });
     await delay();
+    const enable = change === "enable";
     sampleStatus.manualConfigured = enable;
     sampleStatus.agentDisabled = enable;
     sampleStatus.canRestore = enable;
@@ -245,6 +248,16 @@ export function formatSize(bytes: number) {
     ? `${(bytes / 1e9).toFixed(1)} GB`
     : `${Math.max(1, Math.round(bytes / 1e6))} MB`;
 }
+/** WebView2 does not report a minimized or tray-hidden window through `document.hidden`. */
+export async function windowHidden(): Promise<boolean> {
+  if (!preview) try {
+    const current = getCurrentWindow();
+    return await current.isMinimized() === true || await current.isVisible() === false;
+  } catch { /* Fall back to what the page knows. */ }
+  return document.hidden;
+}
+/** Windows reports the maximum payload; most PCs download much less. */
+export const downloadSize = (bytes: number) => bytes ? `Up to ${formatSize(bytes)}` : formatSize(bytes);
 export function dateLabel(value: string) {
   const date = new Date(value);
   return Number.isNaN(date.getTime())

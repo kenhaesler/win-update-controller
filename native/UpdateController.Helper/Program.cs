@@ -24,7 +24,7 @@ internal static class Program
                 bool available;
                 try { available = gate.WaitOne(0); } catch (AbandonedMutexException) { available = true; }
                 if (!available) { Console.WriteLine("An update operation is active. Wait for it to finish before uninstalling."); return 20; }
-                try { return Policy.Snapshot()?.State is "prepared" or "applied" or "restoring" ? 10 : 0; }
+                try { return Protocol.UninstallPolicyState(Policy.Snapshot(), Policy.Current); }
                 finally { gate.ReleaseMutex(); }
             }
             if (args.Length == 1 && args[0] == "--restore-for-uninstall")
@@ -48,7 +48,7 @@ internal static class Program
             if (line.Length > 100_000) throw new ArgumentException("Request too large.");
             var request = JsonSerializer.Deserialize<Request>(line, Protocol.Json) ?? throw new ArgumentException("Invalid request.");
             Protocol.Validate(request);
-            if (request.Command is "download" or "install" or "autoDefender" or "hide" or "unhide" or "enableManual" or "restorePolicy" or "excludeDriver" or "removeDriverRule")
+            if (Protocol.RequiresElevation(request.Command))
                 Console.WriteLine(Elevate(request));
             else Console.WriteLine(Execute(request));
             return 0;
@@ -56,7 +56,7 @@ internal static class Program
         catch (Exception ex) { Console.WriteLine(Error(ex)); return 1; }
     }
 
-    static string Error(Exception ex) => Protocol.Serialize(new { ok = false, error = ex.Message, code = $"0x{ex.HResult:X8}" });
+    static string Error(Exception ex) => Protocol.Serialize(new { ok = false, error = ex.Message, code = Protocol.ErrorCode(ex) });
     static string Execute(Request request)
     {
         try
@@ -65,7 +65,7 @@ internal static class Program
             object result = request.Command switch
             {
                 "status" => WindowsUpdates.Status(), "scan" => WindowsUpdates.Scan(), "history" => WindowsUpdates.History(), "reconcile" => WindowsUpdates.Reconcile(request), "notes" => ReleaseNotes.Fetch(request),
-                "review" => WindowsUpdates.Prepare(request), "enableManual" => WindowsUpdates.LogAction(request, Policy.Enable), "restorePolicy" => WindowsUpdates.LogAction(request, Policy.Restore),
+                "review" => WindowsUpdates.Prepare(request), "enableManual" => WindowsUpdates.LogAction(request, Policy.Enable), "restorePolicy" => WindowsUpdates.LogAction(request, Policy.Restore), "discardPolicyBackup" => WindowsUpdates.LogAction(request, Policy.Discard),
                 "hide" or "unhide" => WindowsUpdates.LogAction(request, () => WindowsUpdates.SetHidden(request)),
                 "driverRules" => DriverRules.Read(),
                 "excludeDriver" => WindowsUpdates.LogAction(request, () => WindowsUpdates.ExcludeDriver(request)),

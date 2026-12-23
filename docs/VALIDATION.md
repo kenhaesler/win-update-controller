@@ -1,5 +1,13 @@
 # Validation and release status
 
+## 0.1.5 release, 23 December 2026
+
+Fixes the 18 bugs in [CODE-ANALYSIS.md](CODE-ANALYSIS.md) and applies its improvements 1 to 7. The new browser regression tests pass here; the 12 that reproduce reported bugs were also run against the 0.1.4 source, where all of them fail.
+
+Release checks: 30 frontend unit tests, 42 browser tests, 213 helper assertions and 9 Rust tests passed. `npm audit` reports no vulnerabilities. Read-only Windows queries confirmed that history times match the event log and that KB890830 lists its KB page first.
+
+Not exercised: a real cancelled administrator prompt, elevated or registry-writing helper paths, placement on several real monitors, installation, upgrade and uninstall. No Windows package was downloaded or installed, and no policy was changed. The installer remains unsigned.
+
 ## 0.1.4 release, 4 October 2026
 
 Merged the tested combined feature branch and refined toolbar into main. Restored the production app name, identifier/settings profile and normal installer/uninstall hooks; the separate test branch remains available. All version manifests now use 0.1.4.

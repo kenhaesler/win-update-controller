@@ -7,7 +7,7 @@ export default function ActivityLog({ operations, query, busy, retry }: {
   const [observed, setObserved] = useState<Record<string, Operation>>({});
   const [reading, setReading] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const matches = operations.filter(o => `${o.action} ${o.state} ${o.message ?? ""} ${o.results.map(r => `${r.title} ${r.code ?? ""}`).join(" ")}`.toLowerCase().includes(query.toLowerCase()));
+  const matches = operations.filter(o => `${o.action} ${o.state} ${o.message ?? ""} ${(observed[o.id] ?? o).results.map(r => `${r.title} ${r.result} ${r.code ?? ""} ${r.observedState ?? ""}`).join(" ")}`.toLowerCase().includes(query.toLowerCase()));
   async function observe(id: string) {
     setReading(id); setError(null);
     try { const next = await api.reconcile(id); setObserved(current => ({ ...current, [id]: next })); }
@@ -25,6 +25,7 @@ export default function ActivityLog({ operations, query, busy, retry }: {
         <summary>{op.action} · {op.state} · {dateLabel(op.startedAt)} · {new Date(op.startedAt).toLocaleTimeString()}</summary>
         {op.message && <p>{op.message}</p>}
         {(op.state === "running" || op.state === "uncertain") && <p className="inline-warning">Completion has not been confirmed. Inspect current state and Windows history before retrying.</p>}
+        {op.state === "rejected" && <p className="muted">This request was rejected before anything was changed.</p>}
         {op.results.map(r => <div className="operation-result" key={r.id}><span>{r.title}<small>{r.observedState}</small></span><span>{r.result} {r.code}</span></div>)}
         {op.restartRequired && <p className="inline-warning">Windows reported a restart requirement.</p>}
         {servicing && <button className="text-link" disabled={busy || !!reading} onClick={() => void observe(op.id)}>{reading === op.id ? "Reading current package state…" : "Inspect current package state"}</button>}

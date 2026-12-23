@@ -19,7 +19,8 @@ export interface UpdatePackage {
   eulaAccepted: boolean;
   bundles: string[];
 }
-export interface DriverRule { id: string; hardwareId: string; label: string; createdAt: string; }
+export interface DriverRule { id: string; hardwareId: string; label: string; createdAt: string; damaged?: boolean; }
+export type PolicyAction = "enable" | "restore" | "discard";
 export interface Operation {
   id: string;
   action: string;
@@ -40,6 +41,7 @@ export interface SystemStatus {
   conflicts: string[];
   restartPending: boolean;
   canRestore: boolean;
+  policyDrift?: boolean;
   checkedAt: string;
   lastOperation: Operation | null;
   verification: string;

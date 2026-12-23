@@ -5,7 +5,7 @@ using System.Text.RegularExpressions;
 namespace UpdateController;
 
 public record NotesSection(string Heading, string Text);
-public record Notes(string Source, string RetrievedAt, string Title, NotesSection[] Sections, string? UnavailableReason);
+public record Notes(string Source, string RetrievedAt, string Title, NotesSection[] Sections, string? UnavailableReason, bool Truncated = false);
 
 public static class ReleaseNotes
 {
@@ -54,23 +54,31 @@ public static class ReleaseNotes
             return new Notes(url, DateTimeOffset.UtcNow.ToString("O"), title, [], "This is a general support page, not release notes matched to this KB. Use the official link for more information.");
         var sections = new List<NotesSection>();
         var nodes = doc.QuerySelectorAll("h2,h3,p,li,tr");
-        string? heading = null; var paragraphs = new List<string>();
-        void Flush() { if (heading != null && paragraphs.Count > 0) sections.Add(new NotesSection(heading, string.Join("\n\n", paragraphs.Distinct()).Trim())); paragraphs.Clear(); }
+        string? heading = null; var level = ""; var truncated = false; var paragraphs = new List<string>();
+        void Flush() { if (heading != null && paragraphs.Count > 0) sections.Add(new NotesSection(heading, string.Join("\n\n", paragraphs).Trim())); paragraphs.Clear(); }
+        void Add(string text)
+        {
+            if (paragraphs.Sum(x => x.Length) < 12_000) paragraphs.Add(text); else truncated = true;
+        }
         foreach (var node in nodes)
         {
             if (node.LocalName is "h2" or "h3")
             {
-                Flush();
                 var text = Clean(node.TextContent);
-                heading = Regex.IsMatch(text, @"^(Highlights|Improvements|Known issues|Summary|What's new|Fixes)", RegexOptions.IgnoreCase) ? text : null;
+                var recognised = Regex.IsMatch(text, @"^(Highlights|Improvements|Known issues|Summary|What's new|Fixes)", RegexOptions.IgnoreCase);
+                // Below "Known issues" every h3 names an issue; below other recognised h2 headings, only unrecognised ones stay.
+                if ((!recognised || heading?.StartsWith("Known issues", StringComparison.OrdinalIgnoreCase) == true) && node.LocalName == "h3" && heading != null && level == "h2") { if (text.Length > 0) Add(text); continue; }
+                Flush();
+                heading = recognised ? text : null; level = node.LocalName;
             }
             else if (heading != null && !(node.ParentElement?.Closest("li,tr") != null))
             {
                 var text = Clean(node.TextContent);
-                if (text.Length > 10 && paragraphs.Sum(x => x.Length) < 12_000) paragraphs.Add(text.Length > 6000 ? text[..6000] + "…" : text);
+                if (text.Length > 6000) { text = text[..6000] + "…"; truncated = true; }
+                if (text.Length > 10 && !paragraphs.Contains(text)) Add(text);
             }
         }
         Flush();
-        return new Notes(url, DateTimeOffset.UtcNow.ToString("O"), title, sections.Take(8).ToArray(), sections.Count == 0 ? "No recognizable release-note sections were available. Read the original page for the complete details." : null);
+        return new Notes(url, DateTimeOffset.UtcNow.ToString("O"), title, sections.Take(8).ToArray(), sections.Count == 0 ? "No recognizable release-note sections were available. Read the original page for the complete details." : null, truncated || sections.Count > 8);
     }
 }

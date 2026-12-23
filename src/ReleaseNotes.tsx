@@ -64,6 +64,7 @@ function PackageNotes({ update }: { update: UpdatePackage }) {
               <p>{section.text}</p>
             </details>
           ))}
+          {notes.truncated && <p className="inline-warning">These notes were shortened. Open the official page for the full text.</p>}
           {!notes.sections.some((s) => /known issues/i.test(s.heading)) &&
             !notes.unavailableReason && (
               <p className="muted">

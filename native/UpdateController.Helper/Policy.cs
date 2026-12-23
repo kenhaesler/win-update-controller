@@ -17,7 +17,7 @@ public static class Policy
         using var key = Registry.LocalMachine.OpenSubKey(AuPath);
         var value = key?.GetValue("NoAutoUpdate");
         if (value == null) return null;
-        if (key!.GetValueKind("NoAutoUpdate") != RegistryValueKind.DWord) throw new Exception("NoAutoUpdate has an unexpected registry type. Existing data was preserved.");
+        if (key!.GetValueKind("NoAutoUpdate") != RegistryValueKind.DWord) throw new PolicyTypeException();
         return (int)value;
     }
     public static PolicySnapshot? Snapshot()
@@ -66,6 +66,7 @@ public static class Policy
             key.Flush();
         }
     }
-    public static object Enable() { Guard(); PolicyTransaction.Enable(new RegistryPolicyStore()); return WindowsUpdates.Status(); }
+    public static object Enable() { RejectedException.Reads(() => { Guard(); return true; }); PolicyTransaction.Enable(new RegistryPolicyStore()); return WindowsUpdates.Status(); }
+    public static object Discard() { PolicyTransaction.Discard(new RegistryPolicyStore()); return WindowsUpdates.Status(); }
     public static object Restore() { PolicyTransaction.Restore(new RegistryPolicyStore()); return WindowsUpdates.Status(); }
 }
