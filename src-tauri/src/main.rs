@@ -48,12 +48,13 @@ async fn windows_request(app: tauri::AppHandle, request: Value) -> Result<Value,
         "unhide",
         "enableManual",
         "restorePolicy",
+        "discardPolicyBackup",
     ]
     .contains(&command)
     {
         return Err("Unsupported operation".into());
     }
-    let mutation = ["download", "install", "autoDefender", "hide", "unhide", "enableManual", "restorePolicy", "excludeDriver", "removeDriverRule"].contains(&command);
+    let mutation = ["download", "install", "autoDefender", "hide", "unhide", "enableManual", "restorePolicy", "discardPolicyBackup", "excludeDriver", "removeDriverRule"].contains(&command);
     let state = app.state::<OperationLock>();
     if mutation && state.0.swap(true, Ordering::SeqCst) {
         return Err("Another operation is running".into());
@@ -113,18 +114,25 @@ async fn windows_request(app: tauri::AppHandle, request: Value) -> Result<Value,
     }).await.map_err(|e| e.to_string())?
 }
 
-#[tauri::command]
-fn open_official_url(url: String) -> Result<(), String> {
+// Mirrors `ReleaseNotes.Allowed` in the C# helper.
+fn official_url(url: &str) -> Result<tauri::Url, String> {
     let parsed: tauri::Url = url.parse().map_err(|_| "Invalid URL")?;
     let host = parsed.host_str().unwrap_or("");
+    // `port()` is None for the scheme's default port, including an explicit `:443`.
     if parsed.scheme() != "https"
         || !(host == "microsoft.com" || host.ends_with(".microsoft.com"))
         || !parsed.username().is_empty()
         || parsed.password().is_some()
+        || parsed.port().is_some()
     {
         return Err("Only official Microsoft HTTPS links are allowed".into());
     }
-    open::that(url).map_err(|e| e.to_string())
+    Ok(parsed)
+}
+
+#[tauri::command]
+fn open_official_url(url: String) -> Result<(), String> {
+    open::that(official_url(&url)?.as_str()).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -147,8 +155,18 @@ fn notify_review_due(app: tauri::AppHandle, count: u32) -> Result<(), String> {
         .show().map_err(|e| e.to_string())
 }
 
+fn show_main_window(app: &tauri::AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
+        if window.is_minimized().unwrap_or(false) { let _ = window.unminimize(); }
+        let _ = window.set_focus();
+    }
+}
+
 fn main() {
     tauri::Builder::default()
+        // Must be registered first, so a second launch exits before anything else starts.
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_main_window(app)))
         .plugin(tauri_plugin_notification::init())
         .manage(OperationLock(AtomicBool::new(false)))
         .manage(window_state::WindowState::default())
@@ -172,18 +190,12 @@ fn main() {
                 .menu(&menu)
                 .on_menu_event(|app, event| {
                     if event.id.as_ref() == "show" {
-                        if let Some(w) = app.get_webview_window("main") {
-                            let _ = w.show();
-                            let _ = w.set_focus();
-                        }
+                        show_main_window(app);
                     }
                     if event.id.as_ref() == "quit" {
                         if app.state::<OperationLock>().0.load(Ordering::SeqCst) {
                             let _ = app.emit("operation-active", ());
-                            if let Some(w) = app.get_webview_window("main") {
-                                let _ = w.show();
-                                let _ = w.set_focus();
-                            }
+                            show_main_window(app);
                         } else {
                             if let Some(window) = app.get_webview_window("main") { window_state::save(&window); }
                             app.exit(0);
@@ -212,4 +224,53 @@ fn main() {
         })
         .run(tauri::generate_context!())
         .expect("Unable to start Update Controller");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::official_url;
+
+    #[test]
+    fn accepts_official_https_links() {
+        for url in [
+            "https://microsoft.com",
+            "https://support.microsoft.com/help/890830",
+            "https://SUPPORT.Microsoft.com/help/890830",
+            "https://support.microsoft.com:443/help/890830",
+            "https://learn.microsoft.com/en-us/windows/?view=a#b",
+        ] {
+            assert!(official_url(url).is_ok(), "{url}");
+        }
+    }
+
+    #[test]
+    fn rejects_everything_else() {
+        for url in [
+            // Lookalike hosts
+            "https://notmicrosoft.com/",
+            "https://microsoft.com.example.com/",
+            "https://support-microsoft.com/",
+            "https://microsoft.co/",
+            "https://example.com/support.microsoft.com",
+            "https://example.com\\@microsoft.com/",
+            "https://support.micros\u{043e}ft.com/",
+            // Schemes
+            "http://support.microsoft.com/help/890830",
+            "file:///C:/Windows/System32/cmd.exe",
+            "ms-settings:windowsupdate",
+            // Credentials
+            "https://user@microsoft.com/",
+            "https://user:secret@microsoft.com/",
+            "https://:secret@microsoft.com/",
+            "https://microsoft.com@example.com/",
+            // Non-default ports
+            "https://support.microsoft.com:8443/",
+            "https://support.microsoft.com:80/",
+            // Not absolute URLs
+            "",
+            "support.microsoft.com",
+        ] {
+            assert!(official_url(url).is_err(), "{url}");
+        }
+    }
 }

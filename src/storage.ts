@@ -6,6 +6,14 @@ export function readStored(key: string): string | null {
 export function writeStored(key: string, value: string): boolean {
   try { localStorage.setItem(key, value); return true; } catch { return false; }
 }
+export const notesPrefix = "update-controller.notes.";
+/** Notes for packages that are no longer listed would otherwise fill WebView storage. */
+export function pruneNotes(updates: UpdatePackage[]) {
+  try {
+    const keep = new Set(updates.map(u => `${notesPrefix}${u.id}.${u.revision}`));
+    Object.keys(localStorage).filter(key => key.startsWith(notesPrefix) && !keep.has(key)).forEach(key => localStorage.removeItem(key));
+  } catch { /* Cached notes are optional. */ }
+}
 export function loadTheme(): "dark" | "light" {
   return readStored("update-controller.theme") === "light" ? "light" : "dark";
 }

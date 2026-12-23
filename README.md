@@ -12,7 +12,7 @@ This app changes Windows Update policy and can download and install system updat
 
 ## Run
 
-Download the installer and checksum from the [latest GitHub release](https://github.com/kenhaesler/win-update-controller/releases/latest). Rebuilding produces `src-tauri/target/release/bundle/nsis/Update Controller_0.1.4_x64-setup.exe`. Install it and open **Update Controller** from Start. Installation goes to Program Files and requires administrator access. The UI itself runs unelevated. This development release is unsigned.
+Download the installer and checksum from the [latest GitHub release](https://github.com/kenhaesler/win-update-controller/releases/latest). Rebuilding produces `src-tauri/target/release/bundle/nsis/Update Controller_0.1.5_x64-setup.exe`. Install it and open **Update Controller** from Start. Installation goes to Program Files and requires administrator access. The UI itself runs unelevated. This development release is unsigned.
 
 1. Open **Settings** and inspect the current policy and pending-restart status.
 2. Choose **Enable manual mode** to back up the current policy and configure manual updating.
@@ -42,6 +42,8 @@ Closing the window during an operation keeps it running in the tray. Results are
 - Persistent controller activity, exact-revision recovery, searchable history and diagnostic export.
 - Hardware-ID driver exclusions, dated review reminders, cached-result age, new-package markers and sorting.
 - Known issues in installation review, actionable errors, detailed servicing progress and tray notifications.
+- One running instance: opening the app again brings back its existing window, including from the tray.
+- A confirmed way to discard a policy backup that another tool has overtaken, so manual mode can be enabled again.
 - System appearance, remembered window geometry, and a simplified filter/selection toolbar.
 
 - Graphite and light themes matching the approved mockup; master-detail and compact navigation, keyboard focus, reduced motion.
@@ -77,9 +79,10 @@ npm run desktop:build
 npm test
 npm run test:e2e
 dotnet run --project native/UpdateController.Tests
+cargo test --locked --manifest-path src-tauri/Cargo.toml
 ```
 
-Install Chromium for browser tests once with `npx playwright install chromium`.
+Install Chromium for browser tests once with `npx playwright install chromium`. The Rust tests need `npm run build` and `npm run helper:build` first. GitHub Actions runs all of these checks on pull requests and on `main`.
 
 ## Structure and data
 

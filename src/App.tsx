@@ -27,7 +27,7 @@ import {
 import {
   api,
   dateLabel,
-  formatSize,
+  downloadSize,
   policyLabel,
   preview,
   selectedAction,
@@ -42,10 +42,10 @@ import {
 } from "./preferences";
 import { demoScan } from "./demo";
 import ReleaseNotes from "./ReleaseNotes";
-import { loadScanCache, writeStored } from "./storage";
+import { loadScanCache, pruneNotes, writeStored } from "./storage";
 import { loadAppearance } from "./appearance";
 import ErrorDetails from "./ErrorDetails";
-import { discovered, identity, scanAge, sortUpdates, type SortOrder } from "./updateList";
+import { discovered, identity, ruleExcludes, scanAge, sortUpdates, type SortOrder } from "./updateList";
 import ReminderEditor from "./ReminderEditor";
 import { dueReminders, loadReminders, localDay, reminderIdentity, reminderKey, type ReviewReminder } from "./reminders";
 import OperationProgress from "./OperationProgress";
@@ -59,6 +59,7 @@ import type {
   Category,
   HistoryResult,
   Operation,
+  PolicyAction,
   DriverRule,
   ScanResult,
   SystemStatus,
@@ -97,6 +98,30 @@ function loadCache(): ScanResult | null {
   return loadScanCache();
 }
 
+const policyCopy: Record<PolicyAction, { title: string; explain: string; confirm: string; busy: string; done: string }> = {
+  enable: {
+    title: "Enable manual mode",
+    explain: "The app will save the current automatic-update policy, then configure manual installation. Windows will request administrator access.",
+    confirm: "Apply policy change",
+    busy: "Configuring manual mode…",
+    done: "Manual-mode policy saved. Check the status details for verification and any existing pending restart.",
+  },
+  restore: {
+    title: "Restore previous policy",
+    explain: "The app will restore its saved policy value, provided it has not been changed by another tool. Windows will request administrator access.",
+    confirm: "Apply policy change",
+    busy: "Restoring previous policy…",
+    done: "Your previous policy value was restored.",
+  },
+  discard: {
+    title: "Discard saved backup",
+    explain: "The policy value saved before manual mode was enabled will be forgotten and can no longer be restored. The current Windows policy stays as it is. Windows will request administrator access.",
+    confirm: "Discard backup",
+    busy: "Discarding saved backup…",
+    done: "Saved backup discarded. The current Windows policy was left unchanged. You can enable manual mode again.",
+  },
+};
+
 export default function App() {
   const [tab, setTab] = useState<Tab>("Updates");
   const [status, setStatus] = useState<SystemStatus | null>(null);
@@ -110,13 +135,19 @@ export default function App() {
   const [reminderDay, setReminderDay] = useState(localDay);
   const deliveredReminders = useRef(new Set<string>());
   const due = dueReminders(reminders, reminderDay);
+  // Reminders stay editable during long operations, so every write starts from the latest list.
+  const remindersRef = useRef(reminders);
+  function applyReminders(next: ReviewReminder[]) {
+    remindersRef.current = next;
+    setReminders(next);
+  }
   function saveReminder(update: { id: string; revision: number }, reminder: ReviewReminder | null) {
-    const next = reminders.filter(r => reminderIdentity(r) !== reminderIdentity(update));
+    const next = remindersRef.current.filter(r => reminderIdentity(r) !== reminderIdentity(update));
     if (reminder) next.push(reminder);
     try {
       localStorage.setItem(reminderKey, JSON.stringify(next));
       deliveredReminders.current.delete(reminderIdentity(update) + "." + (reminder?.reviewDate ?? ""));
-      setReminders(next);
+      applyReminders(next);
       setNotice(reminder ? "Review reminder saved. No update action was started." : "Review reminder removed.");
     } catch { setError("Could not save the reminder. Check available storage and try again."); }
   }
@@ -129,8 +160,8 @@ export default function App() {
     if (!notify.length) return;
     notify.forEach(r => deliveredReminders.current.add(reminderIdentity(r) + "." + r.reviewDate));
     const keys = new Set(notify.map(reminderIdentity));
-    const next = reminders.map(r => keys.has(reminderIdentity(r)) ? { ...r, notified: true } : r);
-    try { localStorage.setItem(reminderKey, JSON.stringify(next)); setReminders(next); } catch { /* Due reminders remain visible even without storage. */ }
+    const next = remindersRef.current.map(r => keys.has(reminderIdentity(r)) ? { ...r, notified: true } : r);
+    try { localStorage.setItem(reminderKey, JSON.stringify(next)); applyReminders(next); } catch { /* Due reminders remain visible even without storage. */ }
     void api.notifyReviewDue(notify.length).catch(() => { /* The persistent in-app due list remains available. */ });
   }, [reminders, reminderDay]);
   const [activeId, setActiveId] = useState<string | null>(
@@ -163,21 +194,21 @@ export default function App() {
   useEffect(() => { void api.driverRules().then(rules => {
     setDriverRules(rules);
     setScan(current => current && ({ ...current, updates: current.updates.map(u => u.driver || u.category === "Drivers" ? {
-      ...u, excluded: rules.length > 0 && (!u.driver?.hardwareId || rules.some(r => r.hardwareId.toUpperCase() === u.driver?.hardwareId?.toUpperCase())),
+      ...u, excluded: ruleExcludes(u, rules),
     } : u) }));
   }).catch(e => setDriverRulesError(String(e))); }, []);
   async function changeDriverRule(update?: UpdatePackage, ruleId?: string) {
     await run("Saving device exclusions…", async () => {
       setDriverRules(update ? await api.excludeDriver(update) : await api.removeDriverRule(ruleId!));
       setDriverRulesError(null);
-      saveScan(await api.scan()); setSelected(new Set());
+      acceptScan(await api.scan()); setSelected(new Set());
       setNotice(update ? "Device exclusion saved. Matching drivers cannot be downloaded or installed by the controller." : "Device exclusion removed. Windows-hidden packages remain hidden until you restore them.");
     });
   }
   async function checkUnresolved(operation: Operation) {
     await run("Checking unresolved packages…", async () => {
       const next = await api.scan();
-      saveScan(next);
+      acceptScan(next);
       setStatus(await api.status());
       const unresolved = operation.results.filter(r => r.result !== "Succeeded");
       const candidates = next.updates.filter(u => !u.hidden && !u.excluded && unresolved.some(r => r.id === u.id && r.revision === u.revision) && (operation.action !== "download" || !u.downloaded));
@@ -193,7 +224,7 @@ export default function App() {
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
   const [review, setReview] = useState<UpdateReview | null>(null);
-  const [policyReview, setPolicyReview] = useState<"enable" | "restore" | null>(
+  const [policyReview, setPolicyReview] = useState<PolicyAction | null>(
     null,
   );
   const [accepted, setAccepted] = useState(false);
@@ -283,11 +314,15 @@ export default function App() {
   }
   useEffect(() => {
     let alive = true;
-    const read = () =>
-      api
+    let failing = false;
+    let lastRead = 0;
+    const read = () => {
+      lastRead = Date.now();
+      return api
         .status()
         .then((s) => {
           if (alive) {
+            failing = false;
             const message = previousStatus.current && !policyMutation.current ? policyChange(previousStatus.current, s) : null;
             previousStatus.current = s;
             setStatus(s);
@@ -302,14 +337,25 @@ export default function App() {
         .catch((e) => {
           if (alive) {
             setStatus(null);
-            setError(String(e));
+            // Report a run of failures once, so a dismissed error does not return every minute.
+            if (!failing) setError(String(e));
+            failing = true;
           }
         });
+    };
     void read();
-    const timer = setInterval(read, 60_000);
+    // Each check starts a helper process. Slow down while nobody can see the window.
+    const timer = setInterval(() => {
+      if (!document.hidden || Date.now() - lastRead >= 295_000) void read();
+    }, 60_000);
+    const shown = () => {
+      if (!document.hidden && Date.now() - lastRead >= 60_000) void read();
+    };
+    document.addEventListener("visibilitychange", shown);
     return () => {
       alive = false;
       clearInterval(timer);
+      document.removeEventListener("visibilitychange", shown);
     };
   }, []);
   useEffect(() => {
@@ -396,16 +442,35 @@ export default function App() {
       } catch {
         /* A cache failure must not hide the live scan result. */
       }
+      pruneNotes(next.updates);
     }
+  }
+  function acceptScan(next: ScanResult) {
+    setCachedResults(false);
+    setNow(Date.now());
+    saveScan(next);
+  }
+  // The operation has already finished: a failed refresh must never replace its result.
+  async function refreshAfter(result: string, rescan = false) {
+    setNotice(result);
+    const [nextStatus, nextHistory, nextScan] = await Promise.allSettled([
+      api.status(), api.history(), rescan ? api.scan() : Promise.resolve(null),
+    ]);
+    if (nextStatus.status === "fulfilled") setStatus(nextStatus.value);
+    if (nextHistory.status === "fulfilled") { setHistory(nextHistory.value); setHistoryError(null); }
+    if (nextScan.status === "fulfilled" && nextScan.value) acceptScan(nextScan.value);
+    const stale = [nextStatus.status === "rejected" && "control status", nextHistory.status === "rejected" && "history",
+      nextScan.status === "rejected" && "the update list"].filter(Boolean);
+    if (stale.length) setNotice(`${result} The operation finished, but ${stale.join(" and ")} could not be refreshed.`);
   }
   async function check() {
     await run("Checking for updates…", async () => {
       const result = await api.scan();
-      setNewPackages(discovered(result.updates, packages));
-      setCachedResults(false);
-      setNow(Date.now());
-      const available = result.updates.filter((u) => !u.hidden);
-      saveScan(result);
+      setNewPackages(scan ? discovered(result.updates, packages) : new Set());
+      const listed = result.updates.filter((u) => !u.hidden);
+      const available = listed.filter((u) => !u.excluded);
+      const excluded = listed.length - available.length;
+      acceptScan(result);
       setSelected(new Set());
       setActiveId(result.updates[0]?.id ?? null);
       const currentStatus = await api.status();
@@ -420,18 +485,18 @@ export default function App() {
         }
         setBusy("Installing eligible Defender updates…");
         const result = await api.autoDefender(defender);
-        setNotice(
+        await refreshAfter(
           `Defender automation: ${result.message ?? result.state}${result.restartRequired ? " Windows reported an unexpected restart requirement; the controller will not restart your PC." : ""}`,
+          true,
         );
-        saveScan(await api.scan());
-        setStatus(await api.status());
-        setHistory(await api.history());
         return;
       }
       setNotice(
         available.length
-          ? `Found ${available.length} available update${available.length === 1 ? "" : "s"}. Nothing was downloaded or installed.${preferences.autoDefender ? " No eligible Defender updates." : ""}`
-          : "Windows reports no available updates.",
+          ? `Found ${available.length} available update${available.length === 1 ? "" : "s"}${excluded ? ` (${excluded} excluded)` : ""}. Nothing was downloaded or installed.${preferences.autoDefender ? " No eligible Defender updates." : ""}`
+          : excluded
+            ? `No updates to review. ${excluded} excluded package${excluded === 1 ? " is" : "s are"} listed under Excluded.`
+            : "Windows reports no available updates.",
       );
     });
   }
@@ -493,7 +558,7 @@ export default function App() {
       },
     );
   }
-  function openPolicyReview(kind: "enable" | "restore") {
+  function openPolicyReview(kind: PolicyAction) {
     dialogInvoker.current = document.activeElement as HTMLElement;
     setPolicyReview(kind);
   }
@@ -513,8 +578,8 @@ export default function App() {
             .map((x) => x.id),
         );
         if (approved.action === "install") {
-          const remaining = reminders.filter(r => !succeeded.has(r.id) || !approved.updates.some(u => reminderIdentity(u) === reminderIdentity(r)));
-          setReminders(remaining);
+          const remaining = remindersRef.current.filter(r => !succeeded.has(r.id) || !approved.updates.some(u => reminderIdentity(u) === reminderIdentity(r)));
+          applyReminders(remaining);
           try { localStorage.setItem(reminderKey, JSON.stringify(remaining)); }
           catch { setError("The operation finished, but completed-package reminders could not be cleared from storage."); }
         }
@@ -529,32 +594,27 @@ export default function App() {
                   ),
           });
         setSelected(new Set());
-        setStatus(await api.status());
-        setHistory(await api.history());
-        setNotice(
+        if (result.state !== "completed") setTab("History");
+        await refreshAfter(
           `${result.message || "Operation finished."}${result.restartRequired ? " A restart is required; the app will not restart your PC." : ""}`,
         );
-        if (result.state !== "completed") setTab("History");
       },
     );
   }
   async function changePolicy() {
-    const enable = policyReview === "enable";
+    if (!policyReview) return;
+    const change = policyReview;
     setPolicyReview(null);
     await run(
-      enable ? "Configuring manual mode…" : "Restoring previous policy…",
+      policyCopy[change].busy,
       async () => {
         policyMutation.current = true;
         try {
-          const updated = await api.policy(enable);
+          const updated = await api.policy(change);
           previousStatus.current = updated;
           setStatus(updated);
         } finally { policyMutation.current = false; }
-        setNotice(
-          enable
-            ? "Manual-mode policy saved. Check the status details for verification and any existing pending restart."
-            : "Your previous policy value was restored.",
-        );
+        setNotice(policyCopy[change].done);
       },
     );
   }
@@ -854,7 +914,7 @@ export default function App() {
                               Restart possible
                             </>
                           ) : (
-                            formatSize(u.size)
+                            downloadSize(u.size)
                           )}
                         </span>
                       </span>
@@ -945,7 +1005,7 @@ export default function App() {
                       {active.size > 0 && (
                         <>
                           <span>·</span>
-                          {formatSize(active.size)}
+                          {downloadSize(active.size)}
                         </>
                       )}
                     </p>
@@ -1189,6 +1249,23 @@ export default function App() {
                 Restore previous policy
               </button>
             </div>
+            {status?.policyDrift && <div className="setting-row">
+              <div>
+                <h2>Discard saved backup</h2>
+                <p>
+                  Another tool changed the update policy after this app saved a
+                  backup, so manual mode cannot be enabled again. Discard the
+                  backup to continue from the current Windows policy.
+                </p>
+              </div>
+              <button
+                className="button outline"
+                disabled={!!busy}
+                onClick={() => openPolicyReview("discard")}
+              >
+                Discard saved backup
+              </button>
+            </div>}
             <div className="setting-row">
               <div>
                 <h2>Check Windows updates on startup</h2>
@@ -1298,7 +1375,7 @@ export default function App() {
             </div>
             <div className="setting-row">
               <div><h2>Notify when update control changes</h2>
-                <p id="policy-alert-help">Show Windows notifications when manual mode, management conflicts or the Update Agent change outside the controller. Checks run once a minute while the app is open. Changes also appear inside the app.</p></div>
+                <p id="policy-alert-help">Show Windows notifications when manual mode, management conflicts or the Update Agent change outside the controller. Checks run once a minute while the window is visible and every five minutes while it is hidden. Changes also appear inside the app.</p></div>
               <input type="checkbox" className="package-checkbox" aria-label="Notify when update control changes"
                 aria-describedby="policy-alert-help" checked={policyAlerts}
                 onChange={e => {
@@ -1374,8 +1451,8 @@ export default function App() {
               {driverRulesError && <p className="inline-warning">Could not read driver exclusions: {driverRulesError}</p>}
               <button className="text-link" disabled={!!busy} onClick={() => void api.driverRules().then(rules => { setDriverRules(rules); setDriverRulesError(null); }).catch(e => setDriverRulesError(String(e)))}>Refresh driver exclusions</button>
               {!driverRulesError && driverRules.length === 0 && <p className="muted">No device driver exclusions saved.</p>}
-              {driverRules.map(rule => <div key={rule.id} className="driver-rule"><div><strong>{rule.label}</strong><p className="driver-id">{rule.hardwareId}</p></div>
-                <button className="button outline" disabled={!!busy} onClick={() => void changeDriverRule(undefined, rule.id)}>Remove exclusion for {rule.label}</button></div>)}
+              {driverRules.map(rule => <div key={rule.id} className="driver-rule"><div><strong>{rule.label}</strong>{rule.damaged ? <p className="inline-warning">This record cannot be read, so every driver stays blocked until you remove it.</p> : <p className="driver-id">{rule.hardwareId}</p>}</div>
+                <button className="button outline" disabled={!!busy} onClick={() => void changeDriverRule(undefined, rule.id)}>{rule.damaged ? "Remove damaged record" : `Remove exclusion for ${rule.label}`}</button></div>)}
               <p className="muted">
                 Manual mode cannot undo updates already staged for a restart.
                 Cumulative fixes are selected as a package. Store apps,
@@ -1484,9 +1561,7 @@ export default function App() {
         <div className="dialog-top">
           <h2 id="review-title">
             {policyReview
-              ? policyReview === "enable"
-                ? "Enable manual mode"
-                : "Restore previous policy"
+              ? policyCopy[policyReview].title
               : review?.action === "install"
                 ? "Review installation"
                 : "Review download"}
@@ -1505,18 +1580,16 @@ export default function App() {
         {policyReview ? (
           <>
             <p>
-              {policyReview === "enable"
-                ? "The app will save the current automatic-update policy, then configure manual installation. Windows will request administrator access."
-                : "The app will restore its saved policy value, provided it has not been changed by another tool. Windows will request administrator access."}
+              {policyCopy[policyReview].explain}
             </p>
-            <div className="dialog-info">
+            {policyReview !== "discard" && <div className="dialog-info">
               <Info size={19} />
               <p>
                 This does not cancel a restart already pending. Policy readback
                 is checked; behavior across future Windows builds cannot be
                 guaranteed.
               </p>
-            </div>
+            </div>}
           </>
         ) : (
           review && (
@@ -1533,7 +1606,7 @@ export default function App() {
                     <div>
                       <strong>{u.title}</strong>
                       <p>
-                        {formatSize(u.size)} · Restart:{" "}
+                        {downloadSize(u.size)} · Restart:{" "}
                         {u.restart.toLowerCase()}
                       </p>
                       {u.bundles.length > 0 && (
@@ -1599,7 +1672,7 @@ export default function App() {
             onClick={policyReview ? changePolicy : executeReview}
           >
             {policyReview
-              ? "Apply policy change"
+              ? policyCopy[policyReview].confirm
               : review?.action === "install"
                 ? "Install these updates"
                 : "Download these updates"}

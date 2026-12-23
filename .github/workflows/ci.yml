@@ -1,0 +1,60 @@
+name: CI
+
+# Branch pushes are covered by their pull request, so only main runs on push.
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Install Rust stable
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - run: npm ci
+      - name: Type check and build frontend
+        run: npm run build
+      - name: Unit tests
+        run: npm test
+      - name: Install Chromium
+        run: npx playwright install chromium
+      - name: Browser tests
+        run: npm run test:e2e
+      - name: Native tests
+        run: dotnet run --project native/UpdateController.Tests
+
+      # Tauri's build script needs dist and src-tauri/helper, so both are built before this.
+      - name: Build Windows helper
+        run: npm run helper:build
+      - name: Rust tests
+        run: cargo test --locked
+        working-directory: src-tauri

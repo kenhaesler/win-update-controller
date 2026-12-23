@@ -20,15 +20,17 @@ public static class WindowsUpdates
         var edition = os?.GetValue("EditionID") as string ?? "Unknown";
         var build = os?.GetValue("CurrentBuildNumber") as string ?? "Unknown";
         var conflicts = Policy.Conflicts();
-        var manual = Policy.Current() == 1;
+        var current = Policy.Current();
+        var manual = current == 1;
         var snapshot = Policy.Snapshot();
-        if (snapshot?.State is "prepared" or "applied" && !manual) conflicts = [..conflicts, "The manual-mode policy changed outside this app."];
+        var policyDrift = Protocol.PolicyDrift(snapshot, current);
+        if (policyDrift) conflicts = [..conflicts, "The manual-mode policy changed outside this app."];
         var supported = int.TryParse(build, out var n) && n >= 22000 && edition is "Professional" or "ProfessionalWorkstation" or "Enterprise" or "Education";
         bool? agentDisabled = null;
         try { dynamic automatic = Com("Microsoft.Update.AutoUpdate"); agentDisabled = (int)automatic.Settings.NotificationLevel == 1; } catch { }
         var pending = KeyExists(@"SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired") || KeyExists(@"SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending");
         try { dynamic info = Com("Microsoft.Update.SystemInfo"); pending |= (bool)info.RebootRequired; } catch { }
-        return new { edition, build, version = os?.GetValue("DisplayVersion") as string ?? "", manualConfigured = manual, agentDisabled, supported, conflicts, restartPending = pending, canRestore = snapshot?.State is "prepared" or "applied" or "restoring", checkedAt = Now(), lastOperation = ReadOperation(), verification = "Policy readback only; reboot behavior has not been certified for this build." };
+        return new { edition, build, version = os?.GetValue("DisplayVersion") as string ?? "", manualConfigured = manual, agentDisabled, supported, conflicts, restartPending = pending, canRestore = Protocol.CanRestore(snapshot, current), policyDrift, checkedAt = Now(), lastOperation = ReadOperation(), verification = "Policy readback only; reboot behavior has not been certified for this build." };
     }
     static Package Map(dynamic update)
     {
@@ -38,7 +40,6 @@ public static class WindowsUpdates
         for (int i = 0; i < update.MoreInfoUrls.Count; i++) urls.Add((string)update.MoreInfoUrls.Item(i));
         string support = update.SupportUrl;
         if (!string.IsNullOrWhiteSpace(support)) urls.Add(support);
-        if (urls.Count == 0) urls.AddRange(kb.Where(x => x.All(char.IsDigit)).Select(x => "https://support.microsoft.com/help/" + x));
         var category = (int)update.Type == 2 ? "Drivers" : (bool)update.BrowseOnly ? "Optional" : "Recommended";
         for (int i = 0; i < update.Categories.Count; i++)
             if (((string)update.Categories.Item(i).CategoryID).Equals("0fa1201d-4330-4fa8-8ae9-b877473b6441", StringComparison.OrdinalIgnoreCase)) category = "Security";
@@ -50,7 +51,7 @@ public static class WindowsUpdates
         }
         int reboot = (int)update.InstallationBehavior.RebootBehavior;
         return new Package((string)update.Identity.UpdateID, (int)update.Identity.RevisionNumber, (string)update.Title, (string)update.Description,
-            category, kb.ToArray(), urls.Distinct().ToArray(), ((DateTime)update.LastDeploymentChangeTime).ToUniversalTime().ToString("O"),
+            category, kb.ToArray(), Protocol.SupportUrls(kb, urls), Protocol.Utc((DateTime)update.LastDeploymentChangeTime),
             Convert.ToDecimal((object)update.MaxDownloadSize), (bool)update.IsDownloaded, reboot switch { 0 => "Not expected", 1 => "Required", _ => "May be required" },
             (int)update.InstallationBehavior.Impact == 2, (bool)update.EulaAccepted, bundles.ToArray(), (bool)update.IsHidden, DefenderEligible(update), ReadDriver(update), IsExcluded(update));
     }
@@ -66,11 +67,16 @@ public static class WindowsUpdates
         var rules = DriverRules.Read();
         if (rules.Length == 0) return false;
         DriverMetadata? driver = ReadDriver(update);
-        if (driver != null && (string.IsNullOrWhiteSpace(driver.HardwareId) || DriverRules.Matches(driver.HardwareId, rules))) return true;
+        if (DriverRules.Blocks(driver, rules)) return true;
         for (int i = 0; i < update.BundledUpdates.Count; i++) if (IsExcluded(update.BundledUpdates.Item(i))) return true;
         return false;
     }
     public static object ExcludeDriver(Request request)
+    {
+        var (driver, title) = RejectedException.Reads(() => FindDriver(request));
+        return DriverRules.Add(driver, title);
+    }
+    static (DriverMetadata, string) FindDriver(Request request)
     {
         var item = request.Updates![0];
         dynamic searcher = Session().CreateUpdateSearcher(); searcher.Online = false;
@@ -81,7 +87,7 @@ public static class WindowsUpdates
         DriverMetadata? driver = ReadDriver(update);
         if (driver == null) throw new Exception("Only a driver update can create a device exclusion.");
         if (string.IsNullOrWhiteSpace(driver.HardwareId) || DriverRules.Normalize(driver.HardwareId) != DriverRules.Normalize(request.HardwareId!)) throw new Exception("The driver's hardware identity changed. Check and review the exclusion again.");
-        return DriverRules.Add(driver, (string)update.Title);
+        return (driver, (string)update.Title);
     }
     static bool DefenderEligible(dynamic update)
     {
@@ -131,8 +137,7 @@ public static class WindowsUpdates
     public static object SetHidden(Request request)
     {
         bool hidden = request.Command == "hide";
-        dynamic searcher = Session().CreateUpdateSearcher();
-        searcher.Online = false;
+        dynamic searcher = RejectedException.Reads<object>(() => { dynamic offline = Session().CreateUpdateSearcher(); offline.Online = false; return offline; });
         var results = new List<object>();
         foreach (var item in request.Updates!)
         {
@@ -167,7 +172,7 @@ public static class WindowsUpdates
             // Protocol validates GUIDs/revisions before interpolation; only exact approved identities resolve.
             dynamic found = searcher.Search($"UpdateID='{item.Id}' and RevisionNumber={item.Revision} and IsInstalled=0 and IsHidden=0");
             if ((int)found.ResultCode != 2 || found.Updates.Count != 1) throw new Exception("A selected update is no longer available. Check for updates and review your selection again.");
-            if (IsExcluded(found.Updates.Item(0))) throw new Exception("A selected package or bundled driver matches a device exclusion. Remove that exclusion in Settings before reviewing installation.");
+            if (IsExcluded(found.Updates.Item(0))) throw new Exception("A selected package or bundled driver matches a device exclusion, or an exclusion record is damaged. Remove that exclusion in Settings before reviewing installation.");
             collection.Add(found.Updates.Item(0));
         }
         return collection;
@@ -259,11 +264,11 @@ public static class WindowsUpdates
             for (int i = 0; i < history.Count; i++)
             {
                 dynamic entry = history.Item(i);
-                entries.Add(new { title = (string)entry.Title, date = ((DateTime)entry.Date).ToUniversalTime().ToString("O"), result = Protocol.Outcome((int)entry.ResultCode), code = $"0x{(int)entry.HResult:X8}", action = (int)entry.Operation == 1 ? "Installation" : "Uninstallation", client = (string)entry.ClientApplicationID });
+                entries.Add(new { title = (string)entry.Title, date = Protocol.Utc((DateTime)entry.Date), result = Protocol.Outcome((int)entry.ResultCode), code = $"0x{(int)entry.HResult:X8}", action = (int)entry.Operation == 1 ? "Installation" : "Uninstallation", client = (string)entry.ClientApplicationID });
             }
         }
         searcher.Online = false;
-        var operations = OperationJournal.ReadAll().Select(o => o.State is "running" or "uncertain" && o.Action is "install" or "download" ? ObserveCurrent(o, (object)searcher) : o).ToArray();
+        var operations = OperationJournal.ObserveRecent(OperationJournal.ReadAll(), o => ObserveCurrent(o, (object)searcher));
         return new { entries, lastOperation = ReadOperation(), operations };
     }
     public static object LogAction(Request request, Func<object> action)
@@ -285,7 +290,7 @@ public static class WindowsUpdates
             WriteOperation(record with { State = results.Any(r => r.Result == "Failed") ? "partialOrFailed" : "completed", Results = results, FinishedAt = Now(), Message = "Request finished." });
             return data;
         }
-        catch (Exception ex) { WriteOperation(record with { State = "uncertain", FinishedAt = Now(), Message = ex.Message }); throw; }
+        catch (Exception ex) { WriteOperation(record with { State = OperationJournal.FailureState(ex), FinishedAt = Now(), Message = ex.Message }); throw; }
     }
     public static object Reconcile(Request request)
     {
